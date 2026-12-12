@@ -22,12 +22,10 @@ jobs:
             unzip -o -q "${zips[0]}" -d project_src
           fi
 
-          echo "=== Cau truc du an ==="
-          find . -maxdepth 4 -not -path "./.git/*" | head -n 100
-
           SETTINGS=$(find . \( -name settings.gradle -o -name settings.gradle.kts \) -not -path "./.git/*" | head -n 1)
           if [ -z "$SETTINGS" ]; then
-            echo "KHONG phai du an Android Gradle (khong co settings.gradle)"
+            echo "Khong tim thay settings.gradle. Cau truc du an:"
+            find . -maxdepth 4 -not -path "./.git/*" | head -n 100
             exit 1
           fi
           echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> $GITHUB_ENV
@@ -41,17 +39,43 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
       - name: Build
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          mkdir -p /tmp/logs
+          OPTS="assembleDebug --no-daemon --stacktrace --console=plain"
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew $OPTS 2>&1 | tee /tmp/logs/build-wrapper.log
+            if [ ${PIPESTATUS[0]} -eq 0 ]; then exit 0; fi
+            echo "gradlew that bai, thu Gradle cai san..."
+          fi
+
+          for V in 8.13 8.9 8.7 8.2 7.6.4; do
+            echo "===== Thu Gradle $V ====="
+            curl -fsSL -o /tmp/gradle-$V.zip "https://services.gradle.org/distributions/gradle-$V-bin.zip" || continue
+            unzip -q -o /tmp/gradle-$V.zip -d /opt/gradle
+            /opt/gradle/gradle-$V/bin/gradle $OPTS 2>&1 | tee /tmp/logs/build-$V.log
+            if [ ${PIPESTATUS[0]} -eq 0 ]; then
+              echo "THANH CONG voi Gradle $V"
+              exit 0
+            fi
+          done
+
+          echo "Tat ca phien ban Gradle deu that bai"
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
           path: "**/build/outputs/apk/**/*.apk"
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: /tmp/logs/
+          if-no-files-found: ignore
