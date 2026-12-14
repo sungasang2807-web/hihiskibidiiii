@@ -2,92 +2,81 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Giai nen du an
+      # Cho phép đẩy cả file .zip lên repo hoặc đẩy thẳng thư mục dự án
+      - name: Tìm dự án (giải nén nếu là zip)
         run: |
           shopt -s nullglob
           zips=(*.zip)
           if [ ${#zips[@]} -gt 0 ]; then
-            echo "Giai nen: ${zips[0]}"
+            echo "Giải nén: ${zips[0]}"
             unzip -o -q "${zips[0]}" -d project_src
           fi
-
           SETTINGS=$(find . \( -name settings.gradle -o -name settings.gradle.kts \) -not -path "./.git/*" | head -n 1)
           if [ -z "$SETTINGS" ]; then
-            echo "Khong tim thay settings.gradle. Cau truc du an:"
+            echo "Không tìm thấy settings.gradle. Cấu trúc repo:"
             find . -maxdepth 4 -not -path "./.git/*" | head -n 100
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> $GITHUB_ENV
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
+      - name: Cài JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Chuan bi Android SDK
+      - name: Cài Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cài SDK platform và build-tools
         run: |
-          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
-
-          SDKM=$(ls $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
-          echo "Dung sdkmanager: $SDKM"
-
-          yes | $SDKM --licenses > /dev/null || true
-          $SDKM "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" > /dev/null || true
-
-          # Ghi local.properties cho du an
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > "$PROJECT_DIR/local.properties"
 
-      - name: Build
+      # Dự án dùng Gradle wrapper nếu có, không thì Gradle 8.7 (khớp AGP 8.5.2)
+      - name: Cài Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          mkdir -p /tmp/logs
-          OPTS="assembleDebug --no-daemon --stacktrace --console=plain"
-
+          mkdir -p "$GITHUB_WORKSPACE/logs"
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew $OPTS 2>&1 | tee /tmp/logs/build-wrapper.log
-            if [ ${PIPESTATUS[0]} -eq 0 ]; then exit 0; fi
-            echo "gradlew that bai, thu Gradle tai ve..."
+            CMD=./gradlew
+          else
+            CMD=gradle
           fi
-
-          for V in 8.13 8.9 8.7 8.2 7.6.4; do
-            echo "===== Thu Gradle $V ====="
-            curl -fsSL -o /tmp/gradle-$V.zip "https://services.gradle.org/distributions/gradle-$V-bin.zip" || continue
-            unzip -q -o /tmp/gradle-$V.zip -d /opt/gradle
-            /opt/gradle/gradle-$V/bin/gradle $OPTS 2>&1 | tee /tmp/logs/build-$V.log
-            if [ ${PIPESTATUS[0]} -eq 0 ]; then
-              echo "THANH CONG voi Gradle $V"
-              exit 0
-            fi
-          done
-
-          echo "Tat ca phien ban Gradle deu that bai"
-          exit 1
+          set -o pipefail
+          $CMD assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/logs/build.log"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: "**/build/outputs/apk/**/*.apk"
+          path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
 
       - name: Upload log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-logs
-          path: /tmp/logs/
+          path: logs/
           if-no-files-found: ignore
+          
